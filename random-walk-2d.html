@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>2D random walk</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 20px; color: #222; background: #fff; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 12px; }
+  button { padding: 6px 14px; border: 1px solid #999; border-radius: 6px; background: #fff; cursor: pointer; }
+  button:hover { background: #f0f0f0; }
+  canvas { border: 1px solid #ddd; border-radius: 6px; display: block; }
+  .stats { margin-top: 10px; font-size: 14px; color: #555; }
+</style>
+</head>
+<body>
+
+<div class="controls">
+  <button id="play">Play</button>
+  <button id="step">Step</button>
+  <button id="reset">Reset</button>
+  <label>Walkers <input type="range" id="walkers" min="1" max="60" value="20"></label>
+  <span id="walkersOut">20</span>
+  <label>Speed <input type="range" id="speed" min="1" max="20" value="4"></label>
+</div>
+
+<canvas id="canvas" width="680" height="500"></canvas>
+<div class="stats" id="stats"></div>
+
+<script>
+// ----- Settings -----
+const MAX_STEPS = 1000;
+const COLORS = ['#1D9E75', '#7F77DD', '#D85A30', '#D4537E', '#378ADD', '#BA7517'];
+
+// Finale: quadrants convert one after another in this order
+const FINALE_ORDER = ['IV', 'II', 'III', 'I'];
+const WIPE_MS = 800;     // how long one quadrant takes to convert
+const STRIDE_MS = 1000;  // time between the start of one quadrant and the next
+const QUADRANT_THEME = { I: 'dark', II: 'light', III: 'light', IV: 'light' };
+
+// Direction each quadrant extends from the center (screen y grows downward)
+const QUADRANT_DIR = {
+  I:   [+1, -1],  // top-right
+  II:  [-1, -1],  // top-left
+  III: [-1, +1],  // bottom-left
+  IV:  [+1, +1],  // bottom-right
+};
+
+const THEMES = {
+  color: { bg: '#ffffff', axis: '#dddddd', circle: '#666666', trail: null,      trailAlpha: 0.5,  dot: null },
+  light: { bg: '#ffffff', axis: '#cccccc', circle: '#888888', trail: '#000000', trailAlpha: 0.45, dot: '#000000' },
+  dark:  { bg: '#000000', axis: '#444444', circle: '#999999', trail: '#ffffff', trailAlpha: 0.6,  dot: '#ffffff' },
+};
+
+// ----- State -----
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let numWalkers = 20;
+let walkers = [];   // each walker is an array of [x, y] points (its path)
+let n = 0;          // steps taken so far
+let extent = 10;    // largest |x| or |y| seen so far (+ margin), used for zoom
+let playing = false;
+let animationId = null;
+let finaleStart = null;  // timestamp when the finale began, or null
+let finaleId = null;
+let finaleDone = false;  // true once the finale has finished: dots become red and clickable
+let startX = 0, startY = 0;  // where the current walk began
+
+const DOT_RADIUS = 3.5;
+const BIG_DOT_RADIUS = DOT_RADIUS * 2;
+const DOT_RED = '#E24B4A';
+
+// Start every walker at (sx, sy); the origin by default
+function init(sx = 0, sy = 0) {
+  stopFinale();
+  n = 0;
+  startX = sx;
+  startY = sy;
+  extent = Math.max(10, Math.abs(sx) + 2, Math.abs(sy) + 2);
+  walkers = [];
+  for (let i = 0; i < numWalkers; i++) {
+    walkers.push([[sx, sy]]);
+  }
+  canvas.style.cursor = 'default';
+  draw();
+}
+
+// Convert walk coordinates to canvas pixels (origin at the canvas center)
+function toScreen(x, y) {
+  const scale = Math.min(canvas.width, canvas.height) / 2 / extent;
+  return [canvas.width / 2 + x * scale, canvas.height / 2 - y * scale];
+}
+
+// Move every walker one step: up, down, left or right, each with probability 1/4
+function stepAll() {
+  if (n >= MAX_STEPS) return;
+  n++;
+  for (const path of walkers) {
+    const [x, y] = path[path.length - 1];
+    const r = Math.floor(Math.random() * 4);
+    let nx = x, ny = y;
+    if (r === 0)      nx = x + 1;  // right
+    else if (r === 1) nx = x - 1;  // left
+    else if (r === 2) ny = y + 1;  // up
+    else              ny = y - 1;  // down
+    path.push([nx, ny]);
+
+    // Only the new point can increase the extent, so check just that one
+    extent = Math.max(extent, Math.abs(nx) + 2, Math.abs(ny) + 2);
+  }
+}
+
+// Draw the whole picture in one theme (colored, light or dark)
+function drawScene(theme) {
+  const w = canvas.width, h = canvas.height;
+  const cx = w / 2, cy = h / 2;
+  const scale = Math.min(w, h) / 2 / extent;
+
+  // Background
+  ctx.fillStyle = theme.bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Axes through the starting point
+  ctx.strokeStyle = theme.axis;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cx, 0); ctx.lineTo(cx, h);
+  ctx.moveTo(0, cy); ctx.lineTo(w, cy);
+  ctx.stroke();
+
+  // Dashed circle of radius sqrt(n) around the start: the typical distance from it
+  const [scx, scy] = toScreen(startX, startY);
+  ctx.setLineDash([5, 4]);
+  ctx.strokeStyle = theme.circle;
+  ctx.beginPath();
+  ctx.arc(scx, scy, Math.sqrt(n) * scale, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Trails
+  ctx.globalAlpha = theme.trailAlpha;
+  walkers.forEach((path, i) => {
+    ctx.strokeStyle = theme.trail || COLORS[i % COLORS.length];
+    ctx.beginPath();
+    path.forEach(([x, y], k) => {
+      const [sx, sy] = toScreen(x, y);
+      if (k === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+    });
+    ctx.stroke();
+  });
+  ctx.globalAlpha = 1;
+
+  // Current position of each walker (big and red once the finale is done)
+  walkers.forEach((path, i) => {
+    const [sx, sy] = toScreen(...path[path.length - 1]);
+    ctx.fillStyle = finaleDone ? DOT_RED : (theme.dot || COLORS[i % COLORS.length]);
+    ctx.beginPath();
+    ctx.arc(sx, sy, finaleDone ? BIG_DOT_RADIUS : DOT_RADIUS, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+function draw() {
+  const w = canvas.width, h = canvas.height;
+  const cx = w / 2, cy = h / 2;
+
+  ctx.clearRect(0, 0, w, h);
+  drawScene(THEMES.color);
+
+  // Finale: wipe each quadrant from the center outward into its new theme
+  if (finaleStart !== null) {
+    const t = performance.now() - finaleStart;
+    FINALE_ORDER.forEach((q, i) => {
+      let p = (t - i * STRIDE_MS) / WIPE_MS;
+      if (p <= 0) return;
+      p = Math.min(1, p);
+      p = 1 - Math.pow(1 - p, 3);  // ease-out
+
+      const [dx, dy] = QUADRANT_DIR[q];
+      const rw = p * (w / 2), rh = p * (h / 2);
+      const rx = dx > 0 ? cx : cx - rw;
+      const ry = dy > 0 ? cy : cy - rh;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(rx, ry, rw, rh);
+      ctx.clip();
+      drawScene(THEMES[QUADRANT_THEME[q]]);
+      ctx.restore();
+    });
+  }
+
+  updateStats();
+}
+
+// Stats: root-mean-square distance vs sqrt(n)
+function updateStats() {
+  let sumSq = 0;
+  for (const path of walkers) {
+    const [x, y] = path[path.length - 1];
+    sumSq += (x - startX) ** 2 + (y - startY) ** 2;
+  }
+  const rms = Math.sqrt(sumSq / walkers.length);
+  let text = `Start: (${startX}, ${startY})   |   Steps: ${n}   |   ` +
+    `RMS distance: ${rms.toFixed(2)}   |   √n: ${Math.sqrt(n).toFixed(2)}`;
+  if (finaleDone) text += '   |   Click a red dot to start a new walk from there';
+  document.getElementById('stats').textContent = text;
+}
+
+// ----- Finale animation -----
+function startFinale() {
+  if (finaleStart !== null) return;
+  finaleStart = performance.now();
+  const total = STRIDE_MS * (FINALE_ORDER.length - 1) + WIPE_MS;
+  const tick = () => {
+    if (performance.now() - finaleStart < total) {
+      draw();
+      finaleId = requestAnimationFrame(tick);
+    } else {
+      finaleDone = true;  // rendering has stopped: enlarge dots and enable clicks
+      draw();
+    }
+  };
+  tick();
+}
+
+function stopFinale() {
+  cancelAnimationFrame(finaleId);
+  finaleStart = null;
+  finaleDone = false;
+}
+
+// ----- Clicking a red dot -----
+// Returns the end position [x, y] of the walker under the mouse, or null
+function walkerAt(event) {
+  const rect = canvas.getBoundingClientRect();
+  const mx = (event.clientX - rect.left) * (canvas.width / rect.width);
+  const my = (event.clientY - rect.top) * (canvas.height / rect.height);
+  let best = null, bestDist = BIG_DOT_RADIUS + 3;  // a little slack makes clicking easier
+  for (const path of walkers) {
+    const pos = path[path.length - 1];
+    const [sx, sy] = toScreen(...pos);
+    const d = Math.hypot(mx - sx, my - sy);
+    if (d <= bestDist) { best = pos; bestDist = d; }
+  }
+  return best;
+}
+
+canvas.addEventListener('mousemove', (e) => {
+  canvas.style.cursor = finaleDone && walkerAt(e) ? 'pointer' : 'default';
+});
+
+canvas.addEventListener('click', (e) => {
+  if (!finaleDone) return;
+  const pos = walkerAt(e);
+  if (!pos) return;
+  init(pos[0], pos[1]);
+  document.getElementById('play').click();  // start the new walk right away
+});
+
+// ----- Walk animation loop -----
+function loop() {
+  const speed = +document.getElementById('speed').value;
+  for (let k = 0; k < speed; k++) stepAll();
+  draw();
+  if (n >= MAX_STEPS) {
+    pause();
+    startFinale();
+    return;
+  }
+  if (playing) animationId = requestAnimationFrame(loop);
+}
+
+function pause() {
+  playing = false;
+  cancelAnimationFrame(animationId);
+  document.getElementById('play').textContent = 'Play';
+}
+
+// ----- Controls -----
+document.getElementById('play').onclick = () => {
+  if (playing) { pause(); return; }
+  if (n >= MAX_STEPS) init(startX, startY);  // replay from the same start
+  playing = true;
+  document.getElementById('play').textContent = 'Pause';
+  loop();
+};
+
+document.getElementById('step').onclick = () => {
+  stepAll();
+  draw();
+  if (n >= MAX_STEPS) startFinale();
+};
+
+document.getElementById('reset').onclick = () => { pause(); init(); };
+
+document.getElementById('walkers').oninput = (e) => {
+  numWalkers = +e.target.value;
+  document.getElementById('walkersOut').textContent = numWalkers;
+  pause();
+  init(startX, startY);
+};
+
+init();
+</script>
+</body>
+</html>
