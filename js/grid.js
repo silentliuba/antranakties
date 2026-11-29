@@ -409,6 +409,35 @@ var Grid = (function() {
         }
     }
 
+    // ---- lightbox: click the large image in the expanded preview to view it full size ----
+    var $lightbox = null;
+
+    function openLightbox(src, alt) {
+        if (!$lightbox) {
+            $lightbox = $('<div class="og-lightbox"><img alt=""></div>').appendTo('body');
+            $lightbox.on('click', closeLightbox);
+            $(document).on('keydown', function(e) {
+                if (e.keyCode === 27) { closeLightbox(); }
+            });
+        }
+        $lightbox.find('img').attr({ src: src, alt: alt || '' });
+        $lightbox.addClass('og-lightbox-open');
+        $('html').addClass('og-lightbox-lock');
+    }
+
+    function closeLightbox() {
+        if ($lightbox) {
+            $lightbox.removeClass('og-lightbox-open');
+            $('html').removeClass('og-lightbox-lock');
+        }
+    }
+
+    $(document).on('click', '.og-fullimg img', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        openLightbox($(this).attr('src'), $(this).closest('li').find('a img').attr('alt'));
+    });
+
     return {
         init : init,
         addItems : addItems

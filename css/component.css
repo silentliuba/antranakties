@@ -200,3 +200,41 @@
 @media screen and (max-width: 575px) {
 	.og-grid li { pointer-events: none; }
 }
+
+/* Lightbox for the large preview image */
+.og-fullimg img {
+	cursor: zoom-in;
+}
+
+.og-lightbox {
+	display: none;
+	position: fixed;
+	top: 0;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 10000;
+	background: rgba(0, 0, 0, 0.9);
+	cursor: zoom-out;
+	align-items: center;
+	justify-content: center;
+	padding: 2vh 2vw;
+}
+
+.og-lightbox.og-lightbox-open {
+	display: flex;
+}
+
+/* Shown at the uploaded file's own size, shrunk only if it would not fit the screen */
+.og-lightbox img {
+	width: auto;
+	height: auto;
+	max-width: 100%;
+	max-height: 100%;
+	box-shadow: 0 0 30px rgba(0, 0, 0, 0.6);
+}
+
+html.og-lightbox-lock,
+html.og-lightbox-lock body {
+	overflow: hidden;
+}
